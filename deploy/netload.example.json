@@ -1,0 +1,26 @@
+{
+  "interfaces": ["eth0"],
+  "listen_addr": "0.0.0.0:8080",
+  "db_path": "/var/lib/netload/netload.db",
+  "local_cidrs": [
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "fc00::/7"
+  ],
+  "gateway_macs": [],
+  "identity_mode": "auto",
+  "promiscuous": true,
+  "flush_interval_sec": 10,
+  "raw_retention_hours": 48,
+  "rollup_retention_days": 30,
+  "enable_dns": true,
+  "vlans": [
+    { "id": 0,  "name": "Management (Native)", "color": "#475569" },
+    { "id": 10, "name": "Workstations",        "color": "#0284c7" },
+    { "id": 20, "name": "Servers & NAS",       "color": "#0d9488" },
+    { "id": 30, "name": "IoT & Cameras",       "color": "#d97706" },
+    { "id": 40, "name": "Guest Wi-Fi",         "color": "#be123c" },
+    { "id": 50, "name": "Media & AV",          "color": "#4f46e5" }
+  ]
+}

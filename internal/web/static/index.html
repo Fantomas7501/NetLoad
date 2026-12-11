@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NetLoad — Linux VLAN &amp; Internet Activity Monitor</title>
+  <meta name="description" content="Real-time and historical Linux network monitor with 802.1Q VLAN support, Internet upload and download separation, sortable device leaderboard, and per-asset activity traces.">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none'%3E%3Crect x='2' y='3' width='20' height='18' rx='4' fill='%230f172a'/%3E%3Cpath d='M6 15L9.5 10.5L13 13L18 7.5' stroke='%2338bdf8' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M6 17.5L10 15L14 16.5L18 12.5' stroke='%23fb923c' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand">
+        <svg class="brand-mark" width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <rect x="2" y="3" width="20" height="18" rx="4" stroke="currentColor" stroke-width="1.8"/>
+          <path d="M6 15.5L9.5 11L13 13.5L18 7.5" stroke="#0284c7" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M6 17.5L10 15L14 16.5L18 12.5" stroke="#d95d24" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <div>
+          <h1 class="brand-title">NetLoad</h1>
+        </div>
+      </div>
+      <span id="capture-mode-badge" class="meta-chip" title="Active capture engine">Connecting…</span>
+      <span id="active-vlan-chip" class="meta-chip chip-filter hidden">
+        <span id="active-vlan-chip-text">VLAN</span>
+        <button id="clear-vlan-filter" class="chip-close" type="button" aria-label="Clear VLAN filter">&times;</button>
+      </span>
+    </div>
+
+    <div class="topbar-controls">
+      <div class="segmented" id="global-range-group" role="group" aria-label="Time window">
+        <button type="button" class="seg-btn" data-range="15m">15m</button>
+        <button type="button" class="seg-btn active" data-range="1h">1h</button>
+        <button type="button" class="seg-btn" data-range="6h">6h</button>
+        <button type="button" class="seg-btn" data-range="24h">24h</button>
+        <button type="button" class="seg-btn" data-range="7d">7d</button>
+        <button type="button" class="seg-btn" data-range="30d">30d</button>
+      </div>
+
+      <button id="btn-live-toggle" type="button" class="btn btn-subtle" title="Toggle live streaming updates">
+        <span class="live-indicator" id="live-dot"></span>
+        <span id="live-label">Live</span>
+      </button>
+
+      <button id="btn-settings" type="button" class="btn btn-subtle" title="VLAN labels and capture status">
+        VLANs &amp; Info
+      </button>
+
+      <button id="btn-theme" type="button" class="btn btn-icon" title="Switch light / dark theme" aria-label="Toggle theme">
+        <svg id="icon-theme" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Summary Telemetry Strip -->
+    <section class="kpi-strip" aria-label="Internet traffic summary">
+      <article class="kpi-card">
+        <div class="kpi-head">
+          <span class="kpi-label">Internet Download</span>
+          <span class="dir-tag dir-down">↓ Down</span>
+        </div>
+        <div class="kpi-primary mono" id="kpi-down-rate">0 B/s</div>
+        <div class="kpi-sub">
+          <span id="kpi-down-total" class="mono">0 B</span> in <span class="range-label">1h</span>
+        </div>
+      </article>
+
+      <article class="kpi-card">
+        <div class="kpi-head">
+          <span class="kpi-label">Internet Upload</span>
+          <span class="dir-tag dir-up">↑ Up</span>
+        </div>
+        <div class="kpi-primary mono" id="kpi-up-rate">0 B/s</div>
+        <div class="kpi-sub">
+          <span id="kpi-up-total" class="mono">0 B</span> in <span class="range-label">1h</span>
+        </div>
+      </article>
+
+      <article class="kpi-card">
+        <div class="kpi-head">
+          <span class="kpi-label">Top Downloader</span>
+          <span class="kpi-meta" id="kpi-top-down-vlan">—</span>
+        </div>
+        <div class="kpi-primary kpi-name" id="kpi-top-down-name">—</div>
+        <div class="kpi-sub">
+          <span id="kpi-top-down-val" class="mono text-down">0 B</span>
+          <span class="sep">·</span>
+          <span id="kpi-top-down-ip" class="mono">—</span>
+        </div>
+      </article>
+
+      <article class="kpi-card">
+        <div class="kpi-head">
+          <span class="kpi-label">Top Uploader</span>
+          <span class="kpi-meta" id="kpi-top-up-vlan">—</span>
+        </div>
+        <div class="kpi-primary kpi-name" id="kpi-top-up-name">—</div>
+        <div class="kpi-sub">
+          <span id="kpi-top-up-val" class="mono text-up">0 B</span>
+          <span class="sep">·</span>
+          <span id="kpi-top-up-ip" class="mono">—</span>
+        </div>
+      </article>
+    </section>
+
+    <!-- Main Visual Row: Aggregate Internet Timeline + VLAN Breakdown -->
+    <section class="analytics-grid">
+      <div class="panel chart-panel">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">Internet Throughput Timeline</h2>
+            <p class="panel-subtitle" id="main-chart-sub">Aggregate download vs. upload throughput (excluding local LAN traffic)</p>
+          </div>
+          <div class="chart-controls">
+            <div class="legend">
+              <span class="legend-item"><i class="swatch swatch-down"></i>Download</span>
+              <span class="legend-item"><i class="swatch swatch-up"></i>Upload</span>
+            </div>
+            <div class="segmented segmented-sm" id="chart-mode-group" role="group" aria-label="Chart layout">
+              <button type="button" class="seg-btn active" data-mode="mirrored" title="Download above axis, Upload below axis">Split</button>
+              <button type="button" class="seg-btn" data-mode="overlay" title="Overlay Download and Upload on the same positive axis">Overlay</button>
+            </div>
+          </div>
+        </div>
+        <div class="chart-wrap">
+          <canvas id="main-trace-canvas" height="240"></canvas>
+          <div id="main-chart-tooltip" class="chart-tooltip hidden"></div>
+        </div>
+        <div class="chart-footer mono" id="main-chart-stats">
+          <span>Peak ↓ <strong id="stat-peak-down">0 B/s</strong></span>
+          <span>Peak ↑ <strong id="stat-peak-up">0 B/s</strong></span>
+          <span>Avg ↓ <strong id="stat-avg-down">0 B/s</strong></span>
+          <span>Avg ↑ <strong id="stat-avg-up">0 B/s</strong></span>
+          <span>Local LAN Excluded <strong id="stat-lan-total">0 B</strong></span>
+        </div>
+      </div>
+
+      <div class="panel vlan-panel">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">VLAN Breakdown</h2>
+            <p class="panel-subtitle">Click a VLAN to filter devices &amp; timeline</p>
+          </div>
+          <span class="count-pill mono" id="vlan-count-pill">0 VLANs</span>
+        </div>
+        <div id="vlan-list" class="vlan-list"></div>
+      </div>
+    </section>
+
+    <!-- Compare Pinned Assets Panel (appears when 2+ assets are pinned) -->
+    <section id="compare-section" class="panel compare-panel hidden" aria-label="Compare asset historical traces">
+      <div class="panel-header">
+        <div>
+          <h2 class="panel-title">Compare Asset Historical Traces</h2>
+          <p class="panel-subtitle">Overlaid activity across <span id="compare-count">0</span> pinned assets (<span class="range-label">1h</span>)</p>
+        </div>
+        <div class="chart-controls">
+          <div class="segmented segmented-sm" id="compare-metric-group">
+            <button type="button" class="seg-btn active" data-metric="down">Download</button>
+            <button type="button" class="seg-btn" data-metric="up">Upload</button>
+            <button type="button" class="seg-btn" data-metric="total">Total</button>
+          </div>
+          <button id="btn-clear-compare" type="button" class="btn btn-subtle btn-sm">Clear Selection</button>
+        </div>
+      </div>
+      <div id="compare-legend" class="compare-legend"></div>
+      <div class="chart-wrap">
+        <canvas id="compare-trace-canvas" height="210"></canvas>
+        <div id="compare-chart-tooltip" class="chart-tooltip hidden"></div>
+      </div>
+    </section>
+
+    <!-- Sortable Asset Leaderboard -->
+    <section class="panel table-panel" aria-label="Monitored network assets">
+      <div class="panel-header table-header-bar">
+        <div>
+          <h2 class="panel-title">Network Assets by Internet Activity</h2>
+          <p class="panel-subtitle">
+            <span id="asset-summary-text">Loading devices…</span> — click any row to inspect historical trace &amp; destinations
+          </p>
+        </div>
+        <div class="toolbar">
+          <div class="search-wrap">
+            <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+            </svg>
+            <input id="asset-search" type="search" placeholder="Filter by device, IP, MAC, vendor…" autocomplete="off">
+          </div>
+
+          <select id="filter-vlan" aria-label="Filter by VLAN">
+            <option value="all">All VLANs</option>
+          </select>
+
+          <select id="filter-activity" aria-label="Filter by activity profile">
+            <option value="all">All Profiles</option>
+            <option value="active">Active Now</option>
+            <option value="download_heavy">Download-Heavy (&gt;50%)</option>
+            <option value="upload_heavy">Upload-Heavy (&gt;50%)</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="table-scroll">
+        <table class="asset-table" id="asset-table">
+          <thead>
+            <tr>
+              <th class="col-check" title="Pin assets to compare historical traces">Cmp</th>
+              <th class="sortable" data-sort="name">Device <span class="sort-arrow"></span></th>
+              <th class="sortable" data-sort="vlan">VLAN <span class="sort-arrow"></span></th>
+              <th class="sortable num" data-sort="down_rate">Live ↓ <span class="sort-arrow"></span></th>
+              <th class="sortable num" data-sort="up_rate">Live ↑ <span class="sort-arrow"></span></th>
+              <th class="sortable num" data-sort="down_bytes">Down (<span class="range-label">1h</span>) <span class="sort-arrow"></span></th>
+              <th class="sortable num" data-sort="up_bytes">Up (<span class="range-label">1h</span>) <span class="sort-arrow"></span></th>
+              <th class="sortable num active-sort" data-sort="total_bytes">Total <span class="sort-arrow">▼</span></th>
+              <th class="sortable" data-sort="up_ratio">↓ / ↑ Split <span class="sort-arrow"></span></th>
+              <th class="col-spark">Pulse</th>
+              <th class="sortable num" data-sort="lan_bytes">LAN <span class="sort-arrow"></span></th>
+              <th class="sortable num" data-sort="last_seen">Seen <span class="sort-arrow"></span></th>
+            </tr>
+          </thead>
+          <tbody id="asset-tbody">
+            <tr><td colspan="12" class="empty-cell">Loading network assets…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <!-- Asset Historical Trace Slide-Over Drawer -->
+  <div id="drawer-backdrop" class="backdrop hidden"></div>
+  <aside id="asset-drawer" class="drawer hidden" aria-label="Asset historical trace details">
+    <div class="drawer-header">
+      <div class="drawer-title-group">
+        <span id="drawer-vlan-badge" class="vlan-pill">VLAN</span>
+        <h2 id="drawer-title">Device Name</h2>
+        <div id="drawer-identity" class="drawer-identity mono">—</div>
+      </div>
+      <button id="btn-close-drawer" type="button" class="btn btn-icon" aria-label="Close drawer">&times;</button>
+    </div>
+
+    <div class="drawer-body">
+      <!-- Editable Asset Alias & Notes -->
+      <form id="asset-meta-form" class="meta-editor">
+        <div class="meta-field">
+          <label for="input-custom-name">Custom Alias</label>
+          <input id="input-custom-name" type="text" placeholder="e.g. Living Room Apple TV">
+        </div>
+        <div class="meta-field">
+          <label for="input-notes">Notes</label>
+          <input id="input-notes" type="text" placeholder="Owner, rack location, purpose…">
+        </div>
+        <button type="submit" class="btn btn-primary btn-sm" id="btn-save-meta">Save</button>
+      </form>
+
+      <!-- Per-Asset Trace Range & Export -->
+      <div class="drawer-section-head">
+        <h3>Historical Activity Trace</h3>
+        <div class="drawer-actions">
+          <div class="segmented segmented-sm" id="drawer-range-group">
+            <button type="button" class="seg-btn" data-range="15m">15m</button>
+            <button type="button" class="seg-btn active" data-range="1h">1h</button>
+            <button type="button" class="seg-btn" data-range="6h">6h</button>
+            <button type="button" class="seg-btn" data-range="24h">24h</button>
+            <button type="button" class="seg-btn" data-range="7d">7d</button>
+            <button type="button" class="seg-btn" data-range="30d">30d</button>
+          </div>
+          <a id="btn-export-csv" class="btn btn-subtle btn-sm" href="#" download>CSV</a>
+          <a id="btn-export-json" class="btn btn-subtle btn-sm" href="#" download>JSON</a>
+        </div>
+      </div>
+
+      <!-- Asset KPI Row -->
+      <div class="drawer-kpis">
+        <div class="mini-kpi">
+          <span class="mini-kpi-label">Download Total</span>
+          <strong class="mono text-down" id="d-down-total">0 B</strong>
+          <small class="mono" id="d-down-peak">Peak 0 B/s</small>
+        </div>
+        <div class="mini-kpi">
+          <span class="mini-kpi-label">Upload Total</span>
+          <strong class="mono text-up" id="d-up-total">0 B</strong>
+          <small class="mono" id="d-up-peak">Peak 0 B/s</small>
+        </div>
+        <div class="mini-kpi">
+          <span class="mini-kpi-label">Live Rate</span>
+          <strong class="mono" id="d-live-rate">0 B/s</strong>
+          <small class="mono" id="d-live-split">↓ 0 / ↑ 0</small>
+        </div>
+        <div class="mini-kpi">
+          <span class="mini-kpi-label">Local LAN</span>
+          <strong class="mono" id="d-lan-total">0 B</strong>
+          <small id="d-first-seen">First seen —</small>
+        </div>
+      </div>
+
+      <div class="chart-wrap drawer-chart-wrap">
+        <canvas id="asset-trace-canvas" height="220"></canvas>
+        <div id="asset-chart-tooltip" class="chart-tooltip hidden"></div>
+      </div>
+
+      <!-- Top Remote Internet Destinations -->
+      <div class="drawer-section-head">
+        <h3>Top Internet Destinations</h3>
+        <span class="panel-subtitle">Observed remote peers for this device</span>
+      </div>
+      <div class="table-scroll endpoints-scroll">
+        <table class="mini-table">
+          <thead>
+            <tr>
+              <th>Remote Endpoint</th>
+              <th>Service</th>
+              <th class="num">Download ↓</th>
+              <th class="num">Upload ↑</th>
+              <th class="num">Total</th>
+            </tr>
+          </thead>
+          <tbody id="drawer-endpoints-tbody">
+            <tr><td colspan="5" class="empty-cell">No remote endpoints recorded yet.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </aside>
+
+  <!-- VLAN Manager & System Info Modal -->
+  <div id="settings-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="settings-title">VLAN Labels &amp; Capture Status</h2>
+        <button id="btn-close-settings" type="button" class="btn btn-icon" aria-label="Close modal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <section class="modal-section">
+          <h3>Capture Engine Telemetry</h3>
+          <dl class="status-grid mono" id="system-status-grid"></dl>
+        </section>
+
+        <section class="modal-section">
+          <h3>VLAN Directory</h3>
+          <p class="panel-subtitle">Assign descriptive names and accent swatches to 802.1Q VLAN IDs.</p>
+          <div id="vlan-editor-list" class="vlan-editor-list"></div>
+          <form id="add-vlan-form" class="add-vlan-form">
+            <input id="new-vlan-id" type="number" min="0" max="4095" placeholder="VLAN ID (0-4095)" required>
+            <input id="new-vlan-name" type="text" placeholder="VLAN Name (e.g. Corp Wi-Fi)" required>
+            <input id="new-vlan-color" type="color" value="#0284c7" title="VLAN color">
+            <button type="submit" class="btn btn-primary btn-sm">Add / Update</button>
+          </form>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
