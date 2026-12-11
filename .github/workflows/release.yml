@@ -18,10 +18,12 @@ jobs:
   build-packages:
     runs-on: ubuntu-24.04
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
+      - name: Checkout repository (SHA-256 & SHA-1 compatible)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git clone --depth 1 --branch "${GITHUB_REF_NAME}" \
+            "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
 
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -49,7 +51,23 @@ jobs:
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: dist/*
-          generate_release_notes: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          CLEAN_VER="${TAG#v}"
+          gh release create "${TAG}" dist/* \
+            --title "NetLoad ${TAG}" \
+            --generate-notes \
+            --notes "### Install on Debian / Ubuntu (\`.deb\`)
+          \`\`\`bash
+          sudo apt install ./netload_${CLEAN_VER}_amd64.deb
+          sudo systemctl enable --now netload
+          \`\`\`
+
+          ### Install on Any Linux Distro (\`.tar.gz\`)
+          \`\`\`bash
+          tar xzf netload-${CLEAN_VER}-linux-amd64.tar.gz
+          cd netload-${CLEAN_VER}-linux-amd64
+          sudo ./install.sh --enable
+          \`\`\`"
