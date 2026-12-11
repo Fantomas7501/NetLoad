@@ -21,6 +21,10 @@
           <h1 class="brand-title">NetLoad</h1>
         </div>
       </div>
+      <nav class="view-nav" id="view-nav" aria-label="Primary views">
+        <button type="button" class="nav-tab active" data-view="realtime" id="nav-tab-realtime">Realtime</button>
+        <button type="button" class="nav-tab" data-view="cumulative" id="nav-tab-cumulative">Cumulative</button>
+      </nav>
       <span id="capture-mode-badge" class="meta-chip" title="Active capture engine">Connecting…</span>
       <span id="active-vlan-chip" class="meta-chip chip-filter hidden">
         <span id="active-vlan-chip-text">VLAN</span>
@@ -36,6 +40,7 @@
         <button type="button" class="seg-btn" data-range="24h">24h</button>
         <button type="button" class="seg-btn" data-range="7d">7d</button>
         <button type="button" class="seg-btn" data-range="30d">30d</button>
+        <button type="button" class="seg-btn" data-range="all">All</button>
       </div>
 
       <button id="btn-live-toggle" type="button" class="btn btn-subtle" title="Toggle live streaming updates">
@@ -56,6 +61,7 @@
   </header>
 
   <main class="container">
+    <div id="view-realtime" class="view-stack">
     <!-- Summary Telemetry Strip -->
     <section class="kpi-strip" aria-label="Internet traffic summary">
       <article class="kpi-card">
@@ -228,6 +234,168 @@
         </table>
       </div>
     </section>
+    </div><!-- /#view-realtime -->
+
+    <!-- Cumulative Over Time Page -->
+    <div id="view-cumulative" class="view-stack hidden" aria-label="Cumulative Internet activity over time">
+      <!-- Cumulative KPI Strip -->
+      <section class="kpi-strip" aria-label="Cumulative volume summary">
+        <article class="kpi-card">
+          <div class="kpi-head">
+            <span class="kpi-label">Cumulative Download</span>
+            <span class="dir-tag dir-down" id="cum-kpi-down-pct">0%</span>
+          </div>
+          <div class="kpi-primary mono text-down" id="cum-kpi-down-total">0 B</div>
+          <div class="kpi-sub">
+            Accumulated over <span class="cum-range-label">24h</span>
+          </div>
+        </article>
+
+        <article class="kpi-card">
+          <div class="kpi-head">
+            <span class="kpi-label">Cumulative Upload</span>
+            <span class="dir-tag dir-up" id="cum-kpi-up-pct">0%</span>
+          </div>
+          <div class="kpi-primary mono text-up" id="cum-kpi-up-total">0 B</div>
+          <div class="kpi-sub">
+            Accumulated over <span class="cum-range-label">24h</span>
+          </div>
+        </article>
+
+        <article class="kpi-card">
+          <div class="kpi-head">
+            <span class="kpi-label">Total Internet Volume</span>
+            <span class="kpi-meta" id="cum-kpi-scope">All VLANs</span>
+          </div>
+          <div class="kpi-primary mono" id="cum-kpi-inet-total">0 B</div>
+          <div class="kpi-sub">
+            Projected <span id="cum-kpi-burn" class="mono">0 B/day</span>
+          </div>
+        </article>
+
+        <article class="kpi-card">
+          <div class="kpi-head">
+            <span class="kpi-label">Peak Interval Volume</span>
+            <span class="kpi-meta mono" id="cum-kpi-peak-time">—</span>
+          </div>
+          <div class="kpi-primary mono" id="cum-kpi-peak-val">0 B</div>
+          <div class="kpi-sub">
+            Local LAN excluded: <span id="cum-kpi-lan-total" class="mono">0 B</span>
+          </div>
+        </article>
+      </section>
+
+      <!-- Cumulative Growth Timeline + VLAN Cumulative Share -->
+      <section class="analytics-grid">
+        <div class="panel chart-panel">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-title">Cumulative Internet Volume Over Time</h2>
+              <p class="panel-subtitle" id="cum-chart-sub">Running total of Internet bytes accumulated across the selected window</p>
+            </div>
+            <div class="chart-controls">
+              <div class="segmented segmented-sm" id="cum-mode-group" role="group" aria-label="Cumulative chart mode">
+                <button type="button" class="seg-btn active" data-cmode="curves">Curves</button>
+                <button type="button" class="seg-btn" data-cmode="stacked">Stacked</button>
+                <button type="button" class="seg-btn" data-cmode="top_assets">Top Assets</button>
+              </div>
+              <div class="segmented segmented-sm hidden" id="cum-top-metric-group" role="group" aria-label="Top assets metric">
+                <button type="button" class="seg-btn active" data-tmetric="total">Total</button>
+                <button type="button" class="seg-btn" data-tmetric="down">Down</button>
+                <button type="button" class="seg-btn" data-tmetric="up">Up</button>
+              </div>
+              <a id="btn-cum-export-csv" class="btn btn-subtle btn-sm" href="/api/cumulative/export?range=24h&format=csv" download>CSV</a>
+              <a id="btn-cum-export-json" class="btn btn-subtle btn-sm" href="/api/cumulative/export?range=24h&format=json" download>JSON</a>
+            </div>
+          </div>
+          <div id="cum-chart-legend" class="compare-legend"></div>
+          <div class="chart-wrap">
+            <canvas id="cum-main-canvas" height="250"></canvas>
+            <div id="cum-main-tooltip" class="chart-tooltip hidden"></div>
+          </div>
+          <div class="chart-footer mono" id="cum-chart-footer">
+            <span>Window <strong id="cum-stat-span">—</strong></span>
+            <span>Bucket <strong id="cum-stat-bucket">—</strong></span>
+            <span>Devices <strong id="cum-stat-assets">0</strong></span>
+            <span>Daily Pace <strong id="cum-stat-burn">0 B/day</strong></span>
+          </div>
+        </div>
+
+        <div class="panel vlan-panel">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-title">Cumulative Share by VLAN</h2>
+              <p class="panel-subtitle">Click a VLAN to isolate its cumulative trajectory</p>
+            </div>
+            <span class="count-pill mono" id="cum-vlan-count-pill">0 VLANs</span>
+          </div>
+          <div id="cum-vlan-list" class="vlan-list"></div>
+        </div>
+      </section>
+
+      <!-- Per-Interval Volume Contribution Histogram -->
+      <section class="panel">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">Volume Added per Interval</h2>
+            <p class="panel-subtitle">Incremental Internet Download (↓) and Upload (↑) volume added during each time bucket</p>
+          </div>
+          <div class="legend">
+            <span class="legend-item"><i class="swatch swatch-down"></i>Download Volume</span>
+            <span class="legend-item"><i class="swatch swatch-up"></i>Upload Volume</span>
+          </div>
+        </div>
+        <div class="chart-wrap">
+          <canvas id="cum-bars-canvas" height="165"></canvas>
+          <div id="cum-bars-tooltip" class="chart-tooltip hidden"></div>
+        </div>
+      </section>
+
+      <!-- Cumulative Asset Contribution Table -->
+      <section class="panel table-panel" aria-label="Cumulative asset contribution">
+        <div class="panel-header table-header-bar">
+          <div>
+            <h2 class="panel-title">Cumulative Device Contributions</h2>
+            <p class="panel-subtitle">
+              <span id="cum-asset-summary">Loading cumulative device totals…</span> — click any row to inspect its full trace
+            </p>
+          </div>
+          <div class="toolbar">
+            <div class="search-wrap">
+              <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+              </svg>
+              <input id="cum-asset-search" type="search" placeholder="Filter by device, IP, MAC, vendor…" autocomplete="off">
+            </div>
+            <select id="cum-filter-vlan" aria-label="Filter cumulative table by VLAN">
+              <option value="all">All VLANs</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="table-scroll">
+          <table class="asset-table" id="cum-asset-table">
+            <thead>
+              <tr>
+                <th class="sortable" data-csort="name">Device <span class="sort-arrow"></span></th>
+                <th class="sortable" data-csort="vlan">VLAN <span class="sort-arrow"></span></th>
+                <th class="sortable num" data-csort="cum_down">Cum. Down (<span class="cum-range-label">24h</span>) <span class="sort-arrow"></span></th>
+                <th class="sortable num" data-csort="cum_up">Cum. Up (<span class="cum-range-label">24h</span>) <span class="sort-arrow"></span></th>
+                <th class="sortable num active-sort" data-csort="cum_total">Cum. Total <span class="sort-arrow">▼</span></th>
+                <th class="sortable" data-csort="share">% Network Share <span class="sort-arrow"></span></th>
+                <th class="sortable" data-csort="up_ratio">↓ / ↑ Split <span class="sort-arrow"></span></th>
+                <th class="sortable num" data-csort="peak_bucket">Peak Bucket <span class="sort-arrow"></span></th>
+                <th class="col-spark">Growth</th>
+                <th class="sortable num" data-csort="lan">LAN <span class="sort-arrow"></span></th>
+              </tr>
+            </thead>
+            <tbody id="cum-asset-tbody">
+              <tr><td colspan="10" class="empty-cell">Loading cumulative breakdown…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div><!-- /#view-cumulative -->
   </main>
 
   <!-- Asset Historical Trace Slide-Over Drawer -->
@@ -260,6 +428,10 @@
       <div class="drawer-section-head">
         <h3>Historical Activity Trace</h3>
         <div class="drawer-actions">
+          <div class="segmented segmented-sm" id="drawer-mode-group" role="group" aria-label="Trace metric mode">
+            <button type="button" class="seg-btn active" data-dmode="rate">Rate</button>
+            <button type="button" class="seg-btn" data-dmode="cumulative">Cumulative</button>
+          </div>
           <div class="segmented segmented-sm" id="drawer-range-group">
             <button type="button" class="seg-btn" data-range="15m">15m</button>
             <button type="button" class="seg-btn active" data-range="1h">1h</button>
@@ -267,6 +439,7 @@
             <button type="button" class="seg-btn" data-range="24h">24h</button>
             <button type="button" class="seg-btn" data-range="7d">7d</button>
             <button type="button" class="seg-btn" data-range="30d">30d</button>
+            <button type="button" class="seg-btn" data-range="all">All</button>
           </div>
           <a id="btn-export-csv" class="btn btn-subtle btn-sm" href="#" download>CSV</a>
           <a id="btn-export-json" class="btn btn-subtle btn-sm" href="#" download>JSON</a>

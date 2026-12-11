@@ -42,6 +42,8 @@ func NewServer(cfg *config.Config, st *store.Store, eng *tracker.Engine) (*Serve
 	s.mux.HandleFunc("/api/assets", s.handleAssets)
 	s.mux.HandleFunc("/api/assets/", s.handleAssetByID)
 	s.mux.HandleFunc("/api/trace", s.handleTrace)
+	s.mux.HandleFunc("/api/cumulative", s.handleCumulative)
+	s.mux.HandleFunc("/api/cumulative/export", s.handleCumulativeExport)
 	s.mux.HandleFunc("/api/compare", s.handleCompare)
 	s.mux.HandleFunc("/api/vlans", s.handleVLANs)
 	s.mux.HandleFunc("/api/vlans/", s.handleVLANByID)
@@ -254,7 +256,7 @@ func (s *Server) handleAssetByID(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		rangeName := queryDefault(r, "range", "1h")
-		fromTS, toTS, bucketSec, useRollup := store.ResolveRange(rangeName, time.Now())
+		fromTS, toTS, bucketSec, useRollup := s.store.ResolveRangeForStore(rangeName, time.Now())
 
 		asset, err := s.store.GetAsset(assetID, fromTS, toTS, useRollup)
 		if err != nil {
@@ -322,7 +324,7 @@ func (s *Server) handleAssetExport(w http.ResponseWriter, r *http.Request, asset
 	}
 	rangeName := queryDefault(r, "range", "24h")
 	format := queryDefault(r, "format", "csv")
-	fromTS, toTS, bucketSec, useRollup := store.ResolveRange(rangeName, time.Now())
+	fromTS, toTS, bucketSec, useRollup := s.store.ResolveRangeForStore(rangeName, time.Now())
 
 	asset, err := s.store.GetAsset(assetID, fromTS, toTS, useRollup)
 	if err != nil {
@@ -353,7 +355,11 @@ func (s *Server) handleAssetExport(w http.ResponseWriter, r *http.Request, asset
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"netload_%s_%s.csv\"", safeName, rangeName))
 	cw := csv.NewWriter(w)
-	_ = cw.Write([]string{"timestamp_utc", "unix_ts", "bucket_sec", "inet_download_bytes", "inet_upload_bytes", "inet_download_bps", "inet_upload_bps", "lan_bytes"})
+	_ = cw.Write([]string{
+		"timestamp_utc", "unix_ts", "bucket_sec",
+		"inet_download_bytes", "inet_upload_bytes", "inet_download_bps", "inet_upload_bps",
+		"cum_download_bytes", "cum_upload_bytes", "cum_total_bytes", "lan_bytes",
+	})
 	for _, pt := range trace.Points {
 		_ = cw.Write([]string{
 			time.Unix(pt.Timestamp, 0).UTC().Format(time.RFC3339),
@@ -363,6 +369,9 @@ func (s *Server) handleAssetExport(w http.ResponseWriter, r *http.Request, asset
 			strconv.FormatUint(pt.InetUpBytes, 10),
 			fmt.Sprintf("%.2f", pt.DownRateBps),
 			fmt.Sprintf("%.2f", pt.UpRateBps),
+			strconv.FormatUint(pt.CumDownBytes, 10),
+			strconv.FormatUint(pt.CumUpBytes, 10),
+			strconv.FormatUint(pt.CumTotalBytes, 10),
 			strconv.FormatUint(pt.LanBytes, 10),
 		})
 	}
@@ -377,7 +386,7 @@ func (s *Server) handleTrace(w http.ResponseWriter, r *http.Request) {
 	rangeName := queryDefault(r, "range", "1h")
 	vlanFilter := parseOptionalInt(r.URL.Query().Get("vlan"))
 	assetID := r.URL.Query().Get("asset_id")
-	fromTS, toTS, bucketSec, useRollup := store.ResolveRange(rangeName, time.Now())
+	fromTS, toTS, bucketSec, useRollup := s.store.ResolveRangeForStore(rangeName, time.Now())
 
 	trace, err := s.store.QueryTrace(rangeName, fromTS, toTS, bucketSec, useRollup, assetID, vlanFilter)
 	if err != nil {
@@ -385,6 +394,122 @@ func (s *Server) handleTrace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, trace)
+}
+
+func (s *Server) handleCumulative(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	q := r.URL.Query()
+	rangeName := queryDefault(r, "range", "24h")
+	vlanFilter := parseOptionalInt(q.Get("vlan"))
+	search := q.Get("search")
+	topMetric := queryDefault(r, "metric", "total")
+	sortBy := queryDefault(r, "sort", "cum_total")
+	sortDir := queryDefault(r, "dir", "desc")
+	topN := 6
+	if v, err := strconv.Atoi(q.Get("top")); err == nil && v >= 1 && v <= 10 {
+		topN = v
+	}
+
+	fromTS, toTS, bucketSec, useRollup := s.store.ResolveRangeForStore(rangeName, time.Now())
+	resp, err := s.store.QueryCumulative(rangeName, fromTS, toTS, bucketSec, useRollup, vlanFilter, search, topN, topMetric)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	sortCumulativeAssets(resp.Assets, sortBy, sortDir)
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleCumulativeExport(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	rangeName := queryDefault(r, "range", "24h")
+	format := queryDefault(r, "format", "csv")
+	vlanFilter := parseOptionalInt(r.URL.Query().Get("vlan"))
+
+	fromTS, toTS, bucketSec, useRollup := s.store.ResolveRangeForStore(rangeName, time.Now())
+	resp, err := s.store.QueryCumulative(rangeName, fromTS, toTS, bucketSec, useRollup, vlanFilter, "", 6, "total")
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	scope := "all-vlans"
+	if vlanFilter != nil {
+		scope = fmt.Sprintf("vlan%d", *vlanFilter)
+	}
+	if format == "json" {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"netload_cumulative_%s_%s.json\"", scope, rangeName))
+		_ = json.NewEncoder(w).Encode(resp)
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"netload_cumulative_%s_%s.csv\"", scope, rangeName))
+	cw := csv.NewWriter(w)
+	_ = cw.Write([]string{
+		"timestamp_utc", "unix_ts", "bucket_sec",
+		"interval_down_bytes", "interval_up_bytes", "interval_lan_bytes",
+		"cumulative_down_bytes", "cumulative_up_bytes", "cumulative_total_bytes", "cumulative_lan_bytes",
+	})
+	for _, pt := range resp.Points {
+		_ = cw.Write([]string{
+			time.Unix(pt.Timestamp, 0).UTC().Format(time.RFC3339),
+			strconv.FormatInt(pt.Timestamp, 10),
+			strconv.FormatInt(pt.BucketSec, 10),
+			strconv.FormatUint(pt.InetDownBytes, 10),
+			strconv.FormatUint(pt.InetUpBytes, 10),
+			strconv.FormatUint(pt.LanBytes, 10),
+			strconv.FormatUint(pt.CumDownBytes, 10),
+			strconv.FormatUint(pt.CumUpBytes, 10),
+			strconv.FormatUint(pt.CumTotalBytes, 10),
+			strconv.FormatUint(pt.CumLanBytes, 10),
+		})
+	}
+	cw.Flush()
+}
+
+func sortCumulativeAssets(assets []store.CumulativeAssetRow, sortBy, sortDir string) {
+	asc := strings.EqualFold(sortDir, "asc")
+	sort.SliceStable(assets, func(i, j int) bool {
+		a, b := assets[i], assets[j]
+		var cmp int
+		switch sortBy {
+		case "name":
+			cmp = strings.Compare(strings.ToLower(a.DisplayName), strings.ToLower(b.DisplayName))
+		case "vlan":
+			cmp = cmpUint(uint64(a.VLANID), uint64(b.VLANID))
+		case "cum_down":
+			cmp = cmpUint(a.CumDownBytes, b.CumDownBytes)
+		case "cum_up":
+			cmp = cmpUint(a.CumUpBytes, b.CumUpBytes)
+		case "cum_total":
+			cmp = cmpUint(a.CumTotalBytes, b.CumTotalBytes)
+		case "share":
+			cmp = cmpFloat(a.SharePct, b.SharePct)
+		case "up_ratio":
+			cmp = cmpFloat(a.UpRatioPct, b.UpRatioPct)
+		case "peak_bucket":
+			cmp = cmpUint(a.PeakBucketBytes, b.PeakBucketBytes)
+		case "lan":
+			cmp = cmpUint(a.LanBytes, b.LanBytes)
+		default:
+			cmp = cmpUint(a.CumTotalBytes, b.CumTotalBytes)
+		}
+		if cmp == 0 {
+			cmp = cmpUint(a.CumTotalBytes, b.CumTotalBytes)
+		}
+		if asc {
+			return cmp < 0
+		}
+		return cmp > 0
+	})
 }
 
 func (s *Server) handleCompare(w http.ResponseWriter, r *http.Request) {
@@ -407,7 +532,7 @@ func (s *Server) handleCompare(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rangeName := queryDefault(r, "range", "1h")
-	fromTS, toTS, bucketSec, useRollup := store.ResolveRange(rangeName, time.Now())
+	fromTS, toTS, bucketSec, useRollup := s.store.ResolveRangeForStore(rangeName, time.Now())
 	series, err := s.store.QueryCompareTraces(rangeName, fromTS, toTS, bucketSec, useRollup, ids)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())

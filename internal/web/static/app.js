@@ -2,12 +2,20 @@
   'use strict';
 
   const state = {
+    activeView: 'realtime', // 'realtime' | 'cumulative'
     range: '1h',
+    cumRange: '24h',
     vlan: 'all',
     search: '',
+    cumSearch: '',
     activity: 'all',
     sortBy: 'total_bytes',
     sortDir: 'desc',
+    cumSortBy: 'cum_total',
+    cumSortDir: 'desc',
+    cumChartMode: 'curves', // 'curves' | 'stacked' | 'top_assets'
+    cumTopMetric: 'total',  // 'total' | 'down' | 'up'
+    cumData: null,
     chartMode: 'mirrored', // 'mirrored' | 'overlay'
     liveEnabled: true,
     assets: [],
@@ -15,6 +23,7 @@
     mainTrace: null,
     selectedAssetId: null,
     drawerRange: '1h',
+    drawerMode: 'rate', // 'rate' | 'cumulative'
     drawerTrace: null,
     pinnedIds: new Set(),
     compareMetric: 'down', // 'down' | 'up' | 'total'
@@ -49,11 +58,19 @@
 
   function fmtTimeShort(unixSec, range) {
     const d = new Date(unixSec * 1000);
-    if (range === '7d' || range === '30d') {
+    if (range === '7d' || range === '30d' || range === 'all') {
       return d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' ' +
         d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
     }
     return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+  }
+
+  function fmtDuration(sec) {
+    if (!sec || sec <= 0) return '—';
+    if (sec < 60) return `${sec}s`;
+    if (sec < 3600) return `${Math.round(sec / 60)}m`;
+    if (sec < 86400) return `${(sec / 3600).toFixed(sec % 3600 === 0 ? 0 : 1)}h`;
+    return `${(sec / 86400).toFixed(1)}d`;
   }
 
   function fmtTimeFull(unixSec) {
@@ -95,6 +112,14 @@
   }
 
   async function refreshAll() {
+    if (state.activeView === 'cumulative') {
+      await refreshCumulative();
+      if (state.selectedAssetId) {
+        await refreshDrawer(false);
+      }
+      return;
+    }
+
     const vlanQ = state.vlan === 'all' ? '' : `&vlan=${encodeURIComponent(state.vlan)}`;
     const assetParams = new URLSearchParams({
       range: state.range,
@@ -137,6 +162,47 @@
     } catch (err) {
       console.error('NetLoad refresh failed:', err);
     }
+  }
+
+  async function refreshCumulative() {
+    const params = new URLSearchParams({
+      range: state.cumRange,
+      sort: state.cumSortBy,
+      dir: state.cumSortDir,
+      metric: state.cumTopMetric,
+      top: '6',
+    });
+    if (state.vlan !== 'all') params.set('vlan', state.vlan);
+    if (state.cumSearch.trim()) params.set('search', state.cumSearch.trim());
+
+    try {
+      const [data, status] = await Promise.all([
+        apiGet(`/api/cumulative?${params.toString()}`),
+        apiGet('/api/status'),
+      ]);
+      state.cumData = data;
+      state.vlans = (data.vlans || []).map((v) => ({
+        vlan_id: v.vlan_id,
+        name: v.name,
+        color: v.color,
+        asset_count: v.asset_count,
+        inet_down_bytes: v.cum_down_bytes,
+        inet_up_bytes: v.cum_up_bytes,
+      }));
+      renderCaptureBadge(status.capture || {});
+      renderCumulativeView(data);
+    } catch (err) {
+      console.error('NetLoad cumulative refresh failed:', err);
+    }
+  }
+
+  function renderCaptureBadge(cap) {
+    const modeLabel = cap.mode === 'demo-simulator'
+      ? 'Demo · Simulated Multi-VLAN'
+      : cap.mode === 'pcap-replay'
+        ? `PCAP · ${(cap.interfaces || [])[0] || ''}`
+        : `AF_PACKET · ${(cap.interfaces || []).join(', ')}`;
+    document.getElementById('capture-mode-badge').textContent = modeLabel;
   }
 
   // ---------- Overview & VLANs ----------
@@ -820,11 +886,802 @@
     };
   }
 
+  // ---------- Cumulative Over Time View ----------
+  function renderCumulativeView(data) {
+    const rangeTxt = state.cumRange === 'all' ? 'All Time' : state.cumRange;
+    document.querySelectorAll('.cum-range-label').forEach((el) => {
+      el.textContent = rangeTxt;
+    });
+
+    document.getElementById('cum-kpi-down-total').textContent = fmtBytes(data.total_down_bytes);
+    document.getElementById('cum-kpi-down-pct').textContent = `${(data.down_share_pct || 0).toFixed(1)}% ↓`;
+    document.getElementById('cum-kpi-up-total').textContent = fmtBytes(data.total_up_bytes);
+    document.getElementById('cum-kpi-up-pct').textContent = `${(data.up_share_pct || 0).toFixed(1)}% ↑`;
+    document.getElementById('cum-kpi-inet-total').textContent = fmtBytes(data.total_inet_bytes);
+    document.getElementById('cum-kpi-burn').textContent = `${fmtBytes(data.burn_rate_bytes_per_day)}/day`;
+    document.getElementById('cum-kpi-peak-val').textContent = fmtBytes(data.peak_bucket_bytes);
+    document.getElementById('cum-kpi-peak-time').textContent = data.peak_bucket_ts ? fmtTimeShort(data.peak_bucket_ts, state.cumRange) : '—';
+    document.getElementById('cum-kpi-lan-total').textContent = fmtBytes(data.total_lan_bytes);
+
+    const vlanObj = state.vlan === 'all' ? null : (data.vlans || []).find((v) => String(v.vlan_id) === String(state.vlan));
+    document.getElementById('cum-kpi-scope').textContent = vlanObj
+      ? (vlanObj.vlan_id === 0 ? 'Native VLAN' : `VLAN ${vlanObj.vlan_id}`)
+      : `${data.vlan_count || 0} VLANs`;
+
+    // Sync active VLAN filter chip in topbar
+    const chip = document.getElementById('active-vlan-chip');
+    if (state.vlan !== 'all') {
+      document.getElementById('active-vlan-chip-text').textContent =
+        vlanObj ? `VLAN ${vlanObj.vlan_id} · ${vlanObj.name}` : `VLAN ${state.vlan}`;
+      chip.classList.remove('hidden');
+    } else {
+      chip.classList.add('hidden');
+    }
+
+    // Export URLs
+    const vlanQ = state.vlan === 'all' ? '' : `&vlan=${encodeURIComponent(state.vlan)}`;
+    document.getElementById('btn-cum-export-csv').href = `/api/cumulative/export?range=${encodeURIComponent(state.cumRange)}${vlanQ}&format=csv`;
+    document.getElementById('btn-cum-export-json').href = `/api/cumulative/export?range=${encodeURIComponent(state.cumRange)}${vlanQ}&format=json`;
+
+    // Footer telemetry
+    const spanSec = Math.max(0, (data.to || 0) - (data.from || 0));
+    document.getElementById('cum-stat-span').textContent = fmtDuration(spanSec);
+    document.getElementById('cum-stat-bucket').textContent = fmtDuration(data.bucket_sec);
+    document.getElementById('cum-stat-assets').textContent = String(data.asset_count || 0);
+    document.getElementById('cum-stat-burn').textContent = `${fmtBytes(data.burn_rate_bytes_per_day)}/day`;
+    document.getElementById('cum-vlan-count-pill').textContent = `${data.vlan_count || 0} VLANs`;
+    document.getElementById('cum-asset-summary').textContent =
+      `${(data.assets || []).length} devices contributing ${fmtBytes(data.total_inet_bytes)} total Internet volume (${rangeTxt})`;
+
+    // Sync VLAN select dropdown
+    const sel = document.getElementById('cum-filter-vlan');
+    const opts = ['<option value="all">All VLANs</option>'];
+    (data.vlans || []).forEach((v) => {
+      const label = v.vlan_id === 0 ? `Native — ${v.name}` : `VLAN ${v.vlan_id} — ${v.name}`;
+      opts.push(`<option value="${v.vlan_id}">${esc(label)}</option>`);
+    });
+    sel.innerHTML = opts.join('');
+    sel.value = state.vlan;
+
+    renderCumulativeVLANs(data.vlans || []);
+    renderCumulativeLegend(data);
+    drawCumulativeMainChart(data);
+    drawIntervalBarsChart(data);
+    renderCumulativeTable(data.assets || []);
+  }
+
+  function renderCumulativeLegend(data) {
+    const el = document.getElementById('cum-chart-legend');
+    const topMetricGroup = document.getElementById('cum-top-metric-group');
+    if (state.cumChartMode === 'top_assets') {
+      topMetricGroup.classList.remove('hidden');
+      const top = data.top_assets || [];
+      el.innerHTML = top.map((s, i) => `
+        <span class="legend-item">
+          <i class="swatch" style="background:${COMPARE_PALETTE[i % COMPARE_PALETTE.length]}"></i>
+          ${esc(s.display_name)} <span class="mono" style="color:var(--text-muted)">(${s.share_pct.toFixed(1)}%)</span>
+        </span>
+      `).join('');
+    } else {
+      topMetricGroup.classList.add('hidden');
+      el.innerHTML = `
+        <span class="legend-item"><i class="swatch swatch-down"></i>Cumulative Download</span>
+        <span class="legend-item"><i class="swatch swatch-up"></i>Cumulative Upload</span>
+        ${state.cumChartMode === 'curves' ? '<span class="legend-item"><i class="swatch" style="background:var(--text-muted)"></i>Combined Total</span>' : ''}
+      `;
+    }
+  }
+
+  function renderCumulativeVLANs(vlans) {
+    const list = document.getElementById('cum-vlan-list');
+    if (!vlans.length) {
+      list.innerHTML = '<div class="empty-cell">No VLAN data in this time window.</div>';
+      return;
+    }
+    const maxTotal = Math.max(1, ...vlans.map((v) => v.cum_total_bytes || 0));
+    list.innerHTML = vlans.map((v) => {
+      const downPct = ((v.cum_down_bytes || 0) / maxTotal) * 100;
+      const upPct = ((v.cum_up_bytes || 0) / maxTotal) * 100;
+      const isActive = String(state.vlan) === String(v.vlan_id);
+      const tagLabel = v.vlan_id === 0 ? 'Native' : `VID ${v.vlan_id}`;
+      return `
+        <button type="button" class="vlan-row ${isActive ? 'active' : ''}" data-vlan-id="${v.vlan_id}">
+          <div class="vlan-row-top">
+            <div class="vlan-ident">
+              <span class="vlan-dot" style="background:${esc(v.color || '#475569')}"></span>
+              <span class="vlan-name">${esc(v.name)}</span>
+              <span class="vlan-tag mono">${tagLabel} · ${v.share_pct.toFixed(1)}%</span>
+            </div>
+            <div class="vlan-totals mono">
+              <span class="text-down">↓ ${fmtBytes(v.cum_down_bytes)}</span>
+              <span class="text-up">↑ ${fmtBytes(v.cum_up_bytes)}</span>
+            </div>
+          </div>
+          <div class="vlan-bar-track" title="Total: ${fmtBytes(v.cum_total_bytes)} (${v.share_pct.toFixed(1)}%)">
+            <div class="vlan-bar-down" style="width:${downPct.toFixed(2)}%"></div>
+            <div class="vlan-bar-up" style="width:${upPct.toFixed(2)}%"></div>
+          </div>
+        </button>
+      `;
+    }).join('');
+
+    list.querySelectorAll('.vlan-row').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const vid = btn.getAttribute('data-vlan-id');
+        state.vlan = String(state.vlan) === vid ? 'all' : vid;
+        document.getElementById('filter-vlan').value = state.vlan;
+        document.getElementById('cum-filter-vlan').value = state.vlan;
+        refreshAll();
+      });
+    });
+  }
+
+  function renderCumulativeTable(assets) {
+    const tbody = document.getElementById('cum-asset-tbody');
+    if (!assets.length) {
+      tbody.innerHTML = '<tr><td colspan="10" class="empty-cell">No cumulative device activity in this window.</td></tr>';
+      return;
+    }
+    const maxDown = Math.max(1, ...assets.map((a) => a.cum_down_bytes || 0));
+    const maxUp = Math.max(1, ...assets.map((a) => a.cum_up_bytes || 0));
+
+    tbody.innerHTML = assets.map((a, idx) => {
+      const total = a.cum_total_bytes || 0;
+      const upShare = Math.round(a.up_ratio_pct || 0);
+      const downShare = total > 0 ? 100 - upShare : 0;
+      const downBar = ((a.cum_down_bytes || 0) / maxDown) * 100;
+      const upBar = ((a.cum_up_bytes || 0) / maxUp) * 100;
+      const subParts = [a.ip, a.mac, a.vendor].filter(Boolean).join(' · ');
+
+      return `
+        <tr data-asset-id="${esc(a.id)}" class="${state.selectedAssetId === a.id ? 'selected-row' : ''}">
+          <td>
+            <div class="device-cell">
+              <span class="device-name">${esc(a.display_name)}</span>
+              <span class="device-sub mono">${esc(subParts)}</span>
+            </div>
+          </td>
+          <td>
+            <span class="vlan-pill">
+              <span class="vlan-dot" style="background:${esc(a.vlan_color || '#475569')}"></span>
+              ${a.vlan_id === 0 ? 'Native' : `VLAN ${a.vlan_id}`}
+            </span>
+          </td>
+          <td class="num">
+            <div class="vol-cell">
+              <span class="mono text-down">${fmtBytes(a.cum_down_bytes)}</span>
+              <div class="vol-bar"><div class="vol-bar-fill-down" style="width:${downBar.toFixed(1)}%"></div></div>
+            </div>
+          </td>
+          <td class="num">
+            <div class="vol-cell">
+              <span class="mono text-up">${fmtBytes(a.cum_up_bytes)}</span>
+              <div class="vol-bar"><div class="vol-bar-fill-up" style="width:${upBar.toFixed(1)}%"></div></div>
+            </div>
+          </td>
+          <td class="num mono"><strong>${fmtBytes(total)}</strong></td>
+          <td>
+            <div class="share-cell">
+              <div class="share-track"><div class="share-fill" style="width:${Math.min(100, a.share_pct || 0).toFixed(1)}%"></div></div>
+              <span class="share-val mono">${(a.share_pct || 0).toFixed(1)}%</span>
+            </div>
+          </td>
+          <td>
+            <div class="split-wrap">
+              <div class="split-bar">
+                <div class="vlan-bar-down" style="width:${downShare}%"></div>
+                <div class="vlan-bar-up" style="width:${upShare}%"></div>
+              </div>
+              <div class="split-labels mono">
+                <span>↓${downShare}%</span>
+                <span>↑${upShare}%</span>
+              </div>
+            </div>
+          </td>
+          <td class="num mono">${fmtBytes(a.peak_bucket_bytes)}</td>
+          <td class="col-spark"><canvas class="cum-spark-canvas" data-idx="${idx}" width="64" height="24"></canvas></td>
+          <td class="num mono" style="color:var(--text-muted)">${fmtBytes(a.lan_bytes)}</td>
+        </tr>
+      `;
+    }).join('');
+
+    tbody.querySelectorAll('.cum-spark-canvas').forEach((cv) => {
+      const idx = Number(cv.getAttribute('data-idx'));
+      drawSparkline(cv, assets[idx]?.cum_sparkline || []);
+    });
+
+    tbody.querySelectorAll('tr[data-asset-id]').forEach((row) => {
+      row.addEventListener('click', () => {
+        openAssetDrawer(row.getAttribute('data-asset-id'), 'cumulative');
+      });
+    });
+  }
+
+  function drawCumulativeMainChart(data) {
+    const canvas = document.getElementById('cum-main-canvas');
+    const tooltipEl = document.getElementById('cum-main-tooltip');
+    if (!canvas || !data || !data.points || !data.points.length) return;
+
+    const pts = data.points;
+    const dpr = window.devicePixelRatio || 1;
+    const rect = canvas.getBoundingClientRect();
+    const width = Math.max(300, Math.floor(rect.width));
+    const height = Number(canvas.getAttribute('height')) || 250;
+    canvas.width = width * dpr;
+    canvas.height = height * dpr;
+
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const mode = state.cumChartMode;
+    const topAssets = data.top_assets || [];
+    const topSeriesVal = (s, i) => {
+      if (state.cumTopMetric === 'down') return s.cum_down_points[i] || 0;
+      if (state.cumTopMetric === 'up') return s.cum_up_points[i] || 0;
+      return s.cum_total_points[i] || 0;
+    };
+
+    let maxY = 1024;
+    if (mode === 'top_assets') {
+      topAssets.forEach((s) => {
+        const last = topSeriesVal(s, pts.length - 1);
+        if (last > maxY) maxY = last;
+      });
+    } else {
+      const lastPt = pts[pts.length - 1];
+      maxY = Math.max(1024, lastPt.cum_total_bytes || 0);
+    }
+    maxY *= 1.1;
+
+    ctx.font = '11px ' + cssVar('--font-mono');
+    const leftPad = Math.max(76, Math.ceil(ctx.measureText(fmtBytes(maxY)).width) + 16);
+    const pad = { top: 14, right: 16, bottom: 28, left: leftPad };
+    const plotW = width - pad.left - pad.right;
+    const plotH = height - pad.top - pad.bottom;
+    const baseY = pad.top + plotH;
+
+    const colDown = cssVar('--down');
+    const colDownFill = cssVar('--down-soft');
+    const colUp = cssVar('--up');
+    const colUpFill = cssVar('--up-soft');
+    const colGrid = cssVar('--chart-grid');
+    const colAxis = cssVar('--chart-axis');
+    const colText = cssVar('--text-muted');
+
+    const xFor = (i) => pts.length === 1 ? pad.left + plotW / 2 : pad.left + (i / (pts.length - 1)) * plotW;
+    const yFor = (val) => baseY - (val / maxY) * plotH;
+
+    function render(hoverIdx) {
+      ctx.clearRect(0, 0, width, height);
+      ctx.font = '11px ' + cssVar('--font-mono');
+      ctx.textBaseline = 'middle';
+
+      for (let step = 0; step <= 4; step++) {
+        const frac = step / 4;
+        const y = baseY - frac * plotH;
+        ctx.strokeStyle = step === 0 ? cssVar('--border-strong') : colGrid;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(pad.left, y);
+        ctx.lineTo(width - pad.right, y);
+        ctx.stroke();
+
+        ctx.fillStyle = colText;
+        ctx.textAlign = 'right';
+        ctx.fillText(step === 0 ? '0 B' : fmtBytes(frac * maxY), pad.left - 8, y);
+      }
+
+      if (mode === 'stacked') {
+        // Bottom stacked area: Cumulative Download
+        ctx.beginPath();
+        ctx.moveTo(xFor(0), baseY);
+        pts.forEach((p, i) => ctx.lineTo(xFor(i), yFor(p.cum_down_bytes || 0)));
+        ctx.lineTo(xFor(pts.length - 1), baseY);
+        ctx.closePath();
+        ctx.fillStyle = colDownFill;
+        ctx.fill();
+
+        // Top stacked band: Cumulative Upload on top of Download
+        ctx.beginPath();
+        pts.forEach((p, i) => {
+          const y = yFor((p.cum_down_bytes || 0) + (p.cum_up_bytes || 0));
+          if (i === 0) ctx.moveTo(xFor(i), y);
+          else ctx.lineTo(xFor(i), y);
+        });
+        for (let i = pts.length - 1; i >= 0; i--) {
+          ctx.lineTo(xFor(i), yFor(pts[i].cum_down_bytes || 0));
+        }
+        ctx.closePath();
+        ctx.fillStyle = colUpFill;
+        ctx.fill();
+
+        // Download boundary stroke
+        ctx.beginPath();
+        pts.forEach((p, i) => {
+          const y = yFor(p.cum_down_bytes || 0);
+          if (i === 0) ctx.moveTo(xFor(i), y);
+          else ctx.lineTo(xFor(i), y);
+        });
+        ctx.strokeStyle = colDown;
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+
+        // Combined top stroke
+        ctx.beginPath();
+        pts.forEach((p, i) => {
+          const y = yFor(p.cum_total_bytes || 0);
+          if (i === 0) ctx.moveTo(xFor(i), y);
+          else ctx.lineTo(xFor(i), y);
+        });
+        ctx.strokeStyle = colUp;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      } else if (mode === 'top_assets') {
+        topAssets.forEach((s, si) => {
+          const col = COMPARE_PALETTE[si % COMPARE_PALETTE.length];
+          ctx.beginPath();
+          pts.forEach((_, i) => {
+            const y = yFor(topSeriesVal(s, i));
+            if (i === 0) ctx.moveTo(xFor(i), y);
+            else ctx.lineTo(xFor(i), y);
+          });
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 2;
+          ctx.stroke();
+        });
+      } else {
+        // Curves mode: Cumulative Download, Cumulative Upload, and dashed Combined Total
+        ctx.beginPath();
+        ctx.moveTo(xFor(0), baseY);
+        pts.forEach((p, i) => ctx.lineTo(xFor(i), yFor(p.cum_down_bytes || 0)));
+        ctx.lineTo(xFor(pts.length - 1), baseY);
+        ctx.closePath();
+        ctx.fillStyle = colDownFill;
+        ctx.fill();
+
+        ctx.beginPath();
+        pts.forEach((p, i) => {
+          const y = yFor(p.cum_down_bytes || 0);
+          if (i === 0) ctx.moveTo(xFor(i), y);
+          else ctx.lineTo(xFor(i), y);
+        });
+        ctx.strokeStyle = colDown;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo(xFor(0), baseY);
+        pts.forEach((p, i) => ctx.lineTo(xFor(i), yFor(p.cum_up_bytes || 0)));
+        ctx.lineTo(xFor(pts.length - 1), baseY);
+        ctx.closePath();
+        ctx.fillStyle = colUpFill;
+        ctx.fill();
+
+        ctx.beginPath();
+        pts.forEach((p, i) => {
+          const y = yFor(p.cum_up_bytes || 0);
+          if (i === 0) ctx.moveTo(xFor(i), y);
+          else ctx.lineTo(xFor(i), y);
+        });
+        ctx.strokeStyle = colUp;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        // Combined Total dashed guide
+        ctx.save();
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        pts.forEach((p, i) => {
+          const y = yFor(p.cum_total_bytes || 0);
+          if (i === 0) ctx.moveTo(xFor(i), y);
+          else ctx.lineTo(xFor(i), y);
+        });
+        ctx.strokeStyle = colText;
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      if (hoverIdx >= 0 && hoverIdx < pts.length) {
+        const x = xFor(hoverIdx);
+        ctx.strokeStyle = colAxis;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(x, pad.top);
+        ctx.lineTo(x, baseY);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        if (mode === 'top_assets') {
+          topAssets.forEach((s, si) => {
+            drawDot(ctx, x, yFor(topSeriesVal(s, hoverIdx)), COMPARE_PALETTE[si % COMPARE_PALETTE.length]);
+          });
+        } else {
+          const p = pts[hoverIdx];
+          drawDot(ctx, x, yFor(p.cum_down_bytes || 0), colDown);
+          drawDot(ctx, x, yFor(mode === 'stacked' ? (p.cum_total_bytes || 0) : (p.cum_up_bytes || 0)), colUp);
+        }
+      }
+
+      ctx.fillStyle = colText;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      const labelCount = Math.min(6, pts.length);
+      for (let k = 0; k < labelCount; k++) {
+        const idx = Math.round((k / Math.max(1, labelCount - 1)) * (pts.length - 1));
+        ctx.fillText(fmtTimeShort(pts[idx].ts, state.cumRange), xFor(idx), baseY + 8);
+      }
+    }
+
+    render(-1);
+
+    canvas.onmousemove = (ev) => {
+      const r = canvas.getBoundingClientRect();
+      const mx = ev.clientX - r.left;
+      const idx = Math.max(0, Math.min(pts.length - 1, Math.round(((mx - pad.left) / plotW) * (pts.length - 1))));
+      render(idx);
+
+      const p = pts[idx];
+      if (mode === 'top_assets') {
+        const rows = topAssets.map((s, si) => `
+          <div class="tt-row">
+            <span class="tt-label"><i class="swatch" style="background:${COMPARE_PALETTE[si % COMPARE_PALETTE.length]}"></i>${esc(s.display_name)}</span>
+            <strong class="mono">${fmtBytes(topSeriesVal(s, idx))}</strong>
+          </div>
+        `).join('');
+        tooltipEl.innerHTML = `<div class="tt-time mono">${fmtTimeFull(p.ts)}</div>${rows}`;
+      } else {
+        tooltipEl.innerHTML = `
+          <div class="tt-time mono">${fmtTimeFull(p.ts)}</div>
+          <div class="tt-row">
+            <span class="tt-label"><i class="swatch swatch-down"></i>Cum. Download</span>
+            <strong class="mono text-down">${fmtBytes(p.cum_down_bytes)}</strong>
+          </div>
+          <div class="tt-row">
+            <span class="tt-label"><i class="swatch swatch-up"></i>Cum. Upload</span>
+            <strong class="mono text-up">${fmtBytes(p.cum_up_bytes)}</strong>
+          </div>
+          <div class="tt-row">
+            <span class="tt-label">Cum. Total</span>
+            <strong class="mono">${fmtBytes(p.cum_total_bytes)}</strong>
+          </div>
+          <div class="tt-row" style="margin-top:5px;padding-top:4px;border-top:1px solid var(--border)">
+            <span class="tt-label">Added in bucket</span>
+            <span class="mono">+${fmtBytes(p.inet_down_bytes)} ↓ / +${fmtBytes(p.inet_up_bytes)} ↑</span>
+          </div>
+        `;
+      }
+      tooltipEl.classList.remove('hidden');
+      const tx = Math.min(r.width - tooltipEl.offsetWidth - 12, Math.max(12, mx + 14));
+      tooltipEl.style.left = `${tx}px`;
+      tooltipEl.style.top = '12px';
+    };
+
+    canvas.onmouseleave = () => {
+      render(-1);
+      tooltipEl.classList.add('hidden');
+    };
+  }
+
+  function drawIntervalBarsChart(data) {
+    const canvas = document.getElementById('cum-bars-canvas');
+    const tooltipEl = document.getElementById('cum-bars-tooltip');
+    if (!canvas || !data || !data.points || !data.points.length) return;
+
+    const pts = data.points;
+    const dpr = window.devicePixelRatio || 1;
+    const rect = canvas.getBoundingClientRect();
+    const width = Math.max(300, Math.floor(rect.width));
+    const height = Number(canvas.getAttribute('height')) || 165;
+    canvas.width = width * dpr;
+    canvas.height = height * dpr;
+
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    let maxBar = 1024;
+    pts.forEach((p) => {
+      const tot = (p.inet_down_bytes || 0) + (p.inet_up_bytes || 0);
+      if (tot > maxBar) maxBar = tot;
+    });
+    maxBar *= 1.12;
+
+    ctx.font = '11px ' + cssVar('--font-mono');
+    const leftPad = Math.max(76, Math.ceil(ctx.measureText(fmtBytes(maxBar)).width) + 16);
+    const pad = { top: 12, right: 16, bottom: 26, left: leftPad };
+    const plotW = width - pad.left - pad.right;
+    const plotH = height - pad.top - pad.bottom;
+    const baseY = pad.top + plotH;
+
+    const colDown = cssVar('--down');
+    const colUp = cssVar('--up');
+    const colGrid = cssVar('--chart-grid');
+    const colText = cssVar('--text-muted');
+    const slotW = plotW / Math.max(1, pts.length);
+    const barW = Math.max(2, Math.min(18, slotW * 0.72));
+
+    function render(hoverIdx) {
+      ctx.clearRect(0, 0, width, height);
+      ctx.font = '11px ' + cssVar('--font-mono');
+      ctx.textBaseline = 'middle';
+
+      for (let step = 0; step <= 3; step++) {
+        const frac = step / 3;
+        const y = baseY - frac * plotH;
+        ctx.strokeStyle = step === 0 ? cssVar('--border-strong') : colGrid;
+        ctx.beginPath();
+        ctx.moveTo(pad.left, y);
+        ctx.lineTo(width - pad.right, y);
+        ctx.stroke();
+
+        ctx.fillStyle = colText;
+        ctx.textAlign = 'right';
+        ctx.fillText(step === 0 ? '0 B' : fmtBytes(frac * maxBar), pad.left - 8, y);
+      }
+
+      pts.forEach((p, i) => {
+        const cx = pad.left + (i + 0.5) * slotW;
+        const x = cx - barW / 2;
+        const dH = ((p.inet_down_bytes || 0) / maxBar) * plotH;
+        const uH = ((p.inet_up_bytes || 0) / maxBar) * plotH;
+        const isHover = i === hoverIdx;
+
+        if (isHover) {
+          ctx.fillStyle = cssVar('--surface-hover');
+          ctx.fillRect(pad.left + i * slotW, pad.top, slotW, plotH);
+        }
+
+        ctx.globalAlpha = hoverIdx >= 0 && !isHover ? 0.55 : 0.92;
+        if (dH > 0) {
+          ctx.fillStyle = colDown;
+          ctx.fillRect(x, baseY - dH, barW, dH);
+        }
+        if (uH > 0) {
+          ctx.fillStyle = colUp;
+          ctx.fillRect(x, baseY - dH - uH, barW, uH);
+        }
+        ctx.globalAlpha = 1;
+      });
+
+      ctx.fillStyle = colText;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      const labelCount = Math.min(6, pts.length);
+      for (let k = 0; k < labelCount; k++) {
+        const idx = Math.round((k / Math.max(1, labelCount - 1)) * (pts.length - 1));
+        ctx.fillText(fmtTimeShort(pts[idx].ts, state.cumRange), pad.left + (idx + 0.5) * slotW, baseY + 7);
+      }
+    }
+
+    render(-1);
+
+    canvas.onmousemove = (ev) => {
+      const r = canvas.getBoundingClientRect();
+      const mx = ev.clientX - r.left;
+      const idx = Math.max(0, Math.min(pts.length - 1, Math.floor((mx - pad.left) / slotW)));
+      render(idx);
+
+      const p = pts[idx];
+      tooltipEl.innerHTML = `
+        <div class="tt-time mono">${fmtTimeFull(p.ts)} (${fmtDuration(p.bucket_sec)})</div>
+        <div class="tt-row">
+          <span class="tt-label"><i class="swatch swatch-down"></i>Interval Download</span>
+          <strong class="mono text-down">${fmtBytes(p.inet_down_bytes)}</strong>
+        </div>
+        <div class="tt-row">
+          <span class="tt-label"><i class="swatch swatch-up"></i>Interval Upload</span>
+          <strong class="mono text-up">${fmtBytes(p.inet_up_bytes)}</strong>
+        </div>
+        <div class="tt-row">
+          <span class="tt-label">Running Total</span>
+          <span class="mono">${fmtBytes(p.cum_total_bytes)}</span>
+        </div>
+      `;
+      tooltipEl.classList.remove('hidden');
+      const tx = Math.min(r.width - tooltipEl.offsetWidth - 12, Math.max(12, mx + 14));
+      tooltipEl.style.left = `${tx}px`;
+      tooltipEl.style.top = '10px';
+    };
+
+    canvas.onmouseleave = () => {
+      render(-1);
+      tooltipEl.classList.add('hidden');
+    };
+  }
+
+  function drawAssetCumulativeChart(canvas, tooltipEl, trace, rangeLabel) {
+    if (!canvas || !trace || !trace.points || !trace.points.length) return;
+    const pts = trace.points;
+    const dpr = window.devicePixelRatio || 1;
+    const rect = canvas.getBoundingClientRect();
+    const width = Math.max(300, Math.floor(rect.width));
+    const height = Number(canvas.getAttribute('height')) || 220;
+    canvas.width = width * dpr;
+    canvas.height = height * dpr;
+
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const lastPt = pts[pts.length - 1];
+    const maxY = Math.max(1024, lastPt.cum_total_bytes || 0) * 1.1;
+
+    ctx.font = '11px ' + cssVar('--font-mono');
+    const leftPad = Math.max(76, Math.ceil(ctx.measureText(fmtBytes(maxY)).width) + 16);
+    const pad = { top: 14, right: 16, bottom: 26, left: leftPad };
+    const plotW = width - pad.left - pad.right;
+    const plotH = height - pad.top - pad.bottom;
+    const baseY = pad.top + plotH;
+
+    const colDown = cssVar('--down');
+    const colDownFill = cssVar('--down-soft');
+    const colUp = cssVar('--up');
+    const colUpFill = cssVar('--up-soft');
+    const colGrid = cssVar('--chart-grid');
+    const colAxis = cssVar('--chart-axis');
+    const colText = cssVar('--text-muted');
+
+    const xFor = (i) => pts.length === 1 ? pad.left + plotW / 2 : pad.left + (i / (pts.length - 1)) * plotW;
+    const yFor = (val) => baseY - (val / maxY) * plotH;
+
+    function render(hoverIdx) {
+      ctx.clearRect(0, 0, width, height);
+      ctx.font = '11px ' + cssVar('--font-mono');
+      ctx.textBaseline = 'middle';
+
+      for (let step = 0; step <= 4; step++) {
+        const frac = step / 4;
+        const y = baseY - frac * plotH;
+        ctx.strokeStyle = step === 0 ? cssVar('--border-strong') : colGrid;
+        ctx.beginPath();
+        ctx.moveTo(pad.left, y);
+        ctx.lineTo(width - pad.right, y);
+        ctx.stroke();
+
+        ctx.fillStyle = colText;
+        ctx.textAlign = 'right';
+        ctx.fillText(step === 0 ? '0 B' : fmtBytes(frac * maxY), pad.left - 8, y);
+      }
+
+      // Download cumulative curve
+      ctx.beginPath();
+      ctx.moveTo(xFor(0), baseY);
+      pts.forEach((p, i) => ctx.lineTo(xFor(i), yFor(p.cum_down_bytes || 0)));
+      ctx.lineTo(xFor(pts.length - 1), baseY);
+      ctx.closePath();
+      ctx.fillStyle = colDownFill;
+      ctx.fill();
+
+      ctx.beginPath();
+      pts.forEach((p, i) => {
+        const y = yFor(p.cum_down_bytes || 0);
+        if (i === 0) ctx.moveTo(xFor(i), y);
+        else ctx.lineTo(xFor(i), y);
+      });
+      ctx.strokeStyle = colDown;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      // Upload cumulative curve
+      ctx.beginPath();
+      ctx.moveTo(xFor(0), baseY);
+      pts.forEach((p, i) => ctx.lineTo(xFor(i), yFor(p.cum_up_bytes || 0)));
+      ctx.lineTo(xFor(pts.length - 1), baseY);
+      ctx.closePath();
+      ctx.fillStyle = colUpFill;
+      ctx.fill();
+
+      ctx.beginPath();
+      pts.forEach((p, i) => {
+        const y = yFor(p.cum_up_bytes || 0);
+        if (i === 0) ctx.moveTo(xFor(i), y);
+        else ctx.lineTo(xFor(i), y);
+      });
+      ctx.strokeStyle = colUp;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      // Combined total dashed guide
+      ctx.save();
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      pts.forEach((p, i) => {
+        const y = yFor(p.cum_total_bytes || 0);
+        if (i === 0) ctx.moveTo(xFor(i), y);
+        else ctx.lineTo(xFor(i), y);
+      });
+      ctx.strokeStyle = colText;
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      ctx.restore();
+
+      if (hoverIdx >= 0 && hoverIdx < pts.length) {
+        const x = xFor(hoverIdx);
+        const p = pts[hoverIdx];
+        ctx.strokeStyle = colAxis;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(x, pad.top);
+        ctx.lineTo(x, baseY);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        drawDot(ctx, x, yFor(p.cum_down_bytes || 0), colDown);
+        drawDot(ctx, x, yFor(p.cum_up_bytes || 0), colUp);
+      }
+
+      ctx.fillStyle = colText;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      const labelCount = Math.min(6, pts.length);
+      for (let k = 0; k < labelCount; k++) {
+        const idx = Math.round((k / Math.max(1, labelCount - 1)) * (pts.length - 1));
+        ctx.fillText(fmtTimeShort(pts[idx].ts, rangeLabel), xFor(idx), baseY + 7);
+      }
+    }
+
+    render(-1);
+
+    canvas.onmousemove = (ev) => {
+      const r = canvas.getBoundingClientRect();
+      const mx = ev.clientX - r.left;
+      const idx = Math.max(0, Math.min(pts.length - 1, Math.round(((mx - pad.left) / plotW) * (pts.length - 1))));
+      render(idx);
+
+      const p = pts[idx];
+      tooltipEl.innerHTML = `
+        <div class="tt-time mono">${fmtTimeFull(p.ts)}</div>
+        <div class="tt-row">
+          <span class="tt-label"><i class="swatch swatch-down"></i>Cum. Download</span>
+          <strong class="mono text-down">${fmtBytes(p.cum_down_bytes)}</strong>
+        </div>
+        <div class="tt-row">
+          <span class="tt-label"><i class="swatch swatch-up"></i>Cum. Upload</span>
+          <strong class="mono text-up">${fmtBytes(p.cum_up_bytes)}</strong>
+        </div>
+        <div class="tt-row">
+          <span class="tt-label">Cum. Total</span>
+          <strong class="mono">${fmtBytes(p.cum_total_bytes)}</strong>
+        </div>
+      `;
+      tooltipEl.classList.remove('hidden');
+      const tx = Math.min(r.width - tooltipEl.offsetWidth - 12, Math.max(12, mx + 14));
+      tooltipEl.style.left = `${tx}px`;
+      tooltipEl.style.top = '10px';
+    };
+
+    canvas.onmouseleave = () => {
+      render(-1);
+      tooltipEl.classList.add('hidden');
+    };
+  }
+
+  function renderDrawerChart() {
+    if (!state.drawerTrace) return;
+    if (state.drawerMode === 'cumulative') {
+      drawAssetCumulativeChart(
+        document.getElementById('asset-trace-canvas'),
+        document.getElementById('asset-chart-tooltip'),
+        state.drawerTrace,
+        state.drawerRange
+      );
+    } else {
+      drawDualTraceChart(
+        document.getElementById('asset-trace-canvas'),
+        document.getElementById('asset-chart-tooltip'),
+        state.drawerTrace,
+        state.chartMode,
+        state.drawerRange
+      );
+    }
+  }
+
   // ---------- Asset Historical Trace Drawer ----------
-  async function openAssetDrawer(assetId) {
+  async function openAssetDrawer(assetId, preferredMode) {
     state.selectedAssetId = assetId;
-    state.drawerRange = state.range;
+    state.drawerRange = state.activeView === 'cumulative' ? state.cumRange : state.range;
+    state.drawerMode = preferredMode || (state.activeView === 'cumulative' ? 'cumulative' : 'rate');
     syncSegButtons(document.getElementById('drawer-range-group'), 'range', state.drawerRange);
+    syncSegButtons(document.getElementById('drawer-mode-group'), 'dmode', state.drawerMode);
 
     document.getElementById('drawer-backdrop').classList.remove('hidden');
     document.getElementById('asset-drawer').classList.remove('hidden');
@@ -835,7 +1692,11 @@
     state.selectedAssetId = null;
     document.getElementById('drawer-backdrop').classList.add('hidden');
     document.getElementById('asset-drawer').classList.add('hidden');
-    renderAssetsTable(state.assets);
+    if (state.activeView === 'cumulative' && state.cumData) {
+      renderCumulativeTable(state.cumData.assets || []);
+    } else {
+      renderAssetsTable(state.assets);
+    }
   }
 
   async function refreshDrawer(updateInputs) {
@@ -872,13 +1733,7 @@
       document.getElementById('btn-export-csv').href = `/api/assets/${encId}/export?range=${encodeURIComponent(state.drawerRange)}&format=csv`;
       document.getElementById('btn-export-json').href = `/api/assets/${encId}/export?range=${encodeURIComponent(state.drawerRange)}&format=json`;
 
-      drawDualTraceChart(
-        document.getElementById('asset-trace-canvas'),
-        document.getElementById('asset-chart-tooltip'),
-        tr,
-        state.chartMode,
-        state.drawerRange
-      );
+      renderDrawerChart();
 
       const epBody = document.getElementById('drawer-endpoints-tbody');
       if (!eps.length) {
@@ -989,17 +1844,78 @@
     });
   }
 
+  function switchView(view, updateHash = true) {
+    const next = view === 'cumulative' ? 'cumulative' : 'realtime';
+    state.activeView = next;
+
+    document.querySelectorAll('#view-nav .nav-tab').forEach((btn) => {
+      btn.classList.toggle('active', btn.getAttribute('data-view') === next);
+    });
+    document.getElementById('view-realtime').classList.toggle('hidden', next !== 'realtime');
+    document.getElementById('view-cumulative').classList.toggle('hidden', next !== 'cumulative');
+
+    // Sync topbar range selector to active view's range
+    const activeRange = next === 'cumulative' ? state.cumRange : state.range;
+    syncSegButtons(document.getElementById('global-range-group'), 'range', activeRange);
+
+    if (updateHash) {
+      const targetHash = next === 'cumulative' ? '#/cumulative' : '#/realtime';
+      if (window.location.hash !== targetHash) {
+        history.replaceState(null, '', targetHash);
+      }
+    }
+    refreshAll();
+  }
+
+  function redrawAllVisibleCharts() {
+    if (state.activeView === 'cumulative' && state.cumData) {
+      drawCumulativeMainChart(state.cumData);
+      drawIntervalBarsChart(state.cumData);
+      renderCumulativeTable(state.cumData.assets || []);
+    } else {
+      if (state.mainTrace) {
+        drawDualTraceChart(
+          document.getElementById('main-trace-canvas'),
+          document.getElementById('main-chart-tooltip'),
+          state.mainTrace,
+          state.chartMode,
+          state.range
+        );
+      }
+      if (state.compareSeries.length) drawCompareChart(state.compareSeries);
+      renderAssetsTable(state.assets);
+    }
+    renderDrawerChart();
+  }
+
   function initEvents() {
+    // Primary view navigation (Realtime / Cumulative)
+    document.getElementById('view-nav').addEventListener('click', (e) => {
+      const btn = e.target.closest('.nav-tab');
+      if (!btn) return;
+      switchView(btn.getAttribute('data-view'), true);
+    });
+
+    window.addEventListener('hashchange', () => {
+      const v = window.location.hash === '#/cumulative' ? 'cumulative' : 'realtime';
+      if (v !== state.activeView) switchView(v, false);
+    });
+
     // Global range buttons
     document.getElementById('global-range-group').addEventListener('click', (e) => {
       const btn = e.target.closest('.seg-btn');
       if (!btn) return;
-      state.range = btn.getAttribute('data-range');
-      syncSegButtons(document.getElementById('global-range-group'), 'range', state.range);
+      const chosen = btn.getAttribute('data-range');
+      if (state.activeView === 'cumulative') {
+        state.cumRange = chosen;
+      } else {
+        state.range = chosen;
+      }
+      syncSegButtons(document.getElementById('global-range-group'), 'range', chosen);
       refreshAll();
     });
 
-    // Chart layout mode
+    // Realtime chart layout mode
     document.getElementById('chart-mode-group').addEventListener('click', (e) => {
       const btn = e.target.closest('.seg-btn');
       if (!btn) return;
@@ -1014,15 +1930,37 @@
           state.range
         );
       }
-      if (state.drawerTrace) {
-        drawDualTraceChart(
-          document.getElementById('asset-trace-canvas'),
-          document.getElementById('asset-chart-tooltip'),
-          state.drawerTrace,
-          state.chartMode,
-          state.drawerRange
-        );
+      renderDrawerChart();
+    });
+
+    // Cumulative chart mode (Curves / Stacked / Top Assets)
+    document.getElementById('cum-mode-group').addEventListener('click', (e) => {
+      const btn = e.target.closest('.seg-btn');
+      if (!btn) return;
+      state.cumChartMode = btn.getAttribute('data-cmode');
+      syncSegButtons(document.getElementById('cum-mode-group'), 'cmode', state.cumChartMode);
+      if (state.cumData) {
+        renderCumulativeLegend(state.cumData);
+        drawCumulativeMainChart(state.cumData);
       }
+    });
+
+    // Cumulative top-assets metric (Total / Down / Up)
+    document.getElementById('cum-top-metric-group').addEventListener('click', (e) => {
+      const btn = e.target.closest('.seg-btn');
+      if (!btn) return;
+      state.cumTopMetric = btn.getAttribute('data-tmetric');
+      syncSegButtons(document.getElementById('cum-top-metric-group'), 'tmetric', state.cumTopMetric);
+      refreshCumulative();
+    });
+
+    // Drawer chart mode (Rate / Cumulative)
+    document.getElementById('drawer-mode-group').addEventListener('click', (e) => {
+      const btn = e.target.closest('.seg-btn');
+      if (!btn) return;
+      state.drawerMode = btn.getAttribute('data-dmode');
+      syncSegButtons(document.getElementById('drawer-mode-group'), 'dmode', state.drawerMode);
+      renderDrawerChart();
     });
 
     // Drawer range buttons
@@ -1049,7 +1987,7 @@
       renderAssetsTable(state.assets);
     });
 
-    // Table sorting
+    // Realtime table sorting
     document.querySelectorAll('#asset-table th.sortable').forEach((th) => {
       th.addEventListener('click', () => {
         const key = th.getAttribute('data-sort');
@@ -1069,7 +2007,27 @@
       });
     });
 
-    // Search & Filters
+    // Cumulative table sorting
+    document.querySelectorAll('#cum-asset-table th.sortable').forEach((th) => {
+      th.addEventListener('click', () => {
+        const key = th.getAttribute('data-csort');
+        if (state.cumSortBy === key) {
+          state.cumSortDir = state.cumSortDir === 'desc' ? 'asc' : 'desc';
+        } else {
+          state.cumSortBy = key;
+          state.cumSortDir = (key === 'name' || key === 'vlan') ? 'asc' : 'desc';
+        }
+        document.querySelectorAll('#cum-asset-table th.sortable').forEach((el) => {
+          el.classList.remove('active-sort');
+          el.querySelector('.sort-arrow').textContent = '';
+        });
+        th.classList.add('active-sort');
+        th.querySelector('.sort-arrow').textContent = state.cumSortDir === 'desc' ? '▼' : '▲';
+        refreshCumulative();
+      });
+    });
+
+    // Search & Filters (Realtime)
     let searchTimer = null;
     document.getElementById('asset-search').addEventListener('input', (e) => {
       state.search = e.target.value;
@@ -1077,14 +2035,30 @@
       searchTimer = setTimeout(refreshAll, 160);
     });
 
+    // Search & Filters (Cumulative)
+    let cumSearchTimer = null;
+    document.getElementById('cum-asset-search').addEventListener('input', (e) => {
+      state.cumSearch = e.target.value;
+      clearTimeout(cumSearchTimer);
+      cumSearchTimer = setTimeout(refreshCumulative, 160);
+    });
+
     document.getElementById('filter-vlan').addEventListener('change', (e) => {
       state.vlan = e.target.value;
+      document.getElementById('cum-filter-vlan').value = state.vlan;
+      refreshAll();
+    });
+
+    document.getElementById('cum-filter-vlan').addEventListener('change', (e) => {
+      state.vlan = e.target.value;
+      document.getElementById('filter-vlan').value = state.vlan;
       refreshAll();
     });
 
     document.getElementById('clear-vlan-filter').addEventListener('click', () => {
       state.vlan = 'all';
       document.getElementById('filter-vlan').value = 'all';
+      document.getElementById('cum-filter-vlan').value = 'all';
       refreshAll();
     });
 
@@ -1114,26 +2088,7 @@
       const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
       document.documentElement.setAttribute('data-theme', next);
       localStorage.setItem('netload-theme', next);
-      if (state.mainTrace) {
-        drawDualTraceChart(
-          document.getElementById('main-trace-canvas'),
-          document.getElementById('main-chart-tooltip'),
-          state.mainTrace,
-          state.chartMode,
-          state.range
-        );
-      }
-      if (state.drawerTrace) {
-        drawDualTraceChart(
-          document.getElementById('asset-trace-canvas'),
-          document.getElementById('asset-chart-tooltip'),
-          state.drawerTrace,
-          state.chartMode,
-          state.drawerRange
-        );
-      }
-      if (state.compareSeries.length) drawCompareChart(state.compareSeries);
-      renderAssetsTable(state.assets);
+      redrawAllVisibleCharts();
     });
 
     // Drawer close & save metadata
@@ -1194,33 +2149,14 @@
     let resizeTimer = null;
     window.addEventListener('resize', () => {
       clearTimeout(resizeTimer);
-      resizeTimer = setTimeout(() => {
-        if (state.mainTrace) {
-          drawDualTraceChart(
-            document.getElementById('main-trace-canvas'),
-            document.getElementById('main-chart-tooltip'),
-            state.mainTrace,
-            state.chartMode,
-            state.range
-          );
-        }
-        if (state.drawerTrace) {
-          drawDualTraceChart(
-            document.getElementById('asset-trace-canvas'),
-            document.getElementById('asset-chart-tooltip'),
-            state.drawerTrace,
-            state.chartMode,
-            state.drawerRange
-          );
-        }
-        if (state.compareSeries.length) drawCompareChart(state.compareSeries);
-      }, 120);
+      resizeTimer = setTimeout(redrawAllVisibleCharts, 120);
     });
   }
 
   // ---------- Boot ----------
   initEvents();
-  refreshAll();
+  const initialView = window.location.hash === '#/cumulative' ? 'cumulative' : 'realtime';
+  switchView(initialView, false);
   connectSSE();
   state.refreshTimer = setInterval(() => {
     if (state.liveEnabled) refreshAll();

@@ -105,6 +105,10 @@ type TracePoint struct {
 	LanBytes      uint64  `json:"lan_bytes"`
 	DownRateBps   float64 `json:"down_rate_bps"`
 	UpRateBps     float64 `json:"up_rate_bps"`
+	CumDownBytes  uint64  `json:"cum_down_bytes"`
+	CumUpBytes    uint64  `json:"cum_up_bytes"`
+	CumTotalBytes uint64  `json:"cum_total_bytes"`
+	CumLanBytes   uint64  `json:"cum_lan_bytes"`
 }
 
 // TraceResponse bundles a time-series trace with summary statistics.
@@ -738,8 +742,16 @@ func (s *Store) QueryTrace(rangeName string, fromTS, toTS, bucketSec int64, useR
 		BucketSec: bucketSec,
 	}
 
+	var runDown, runUp, runLan uint64
 	for ts := startBucket; ts <= endBucket; ts += bucketSec {
 		if pt, ok := byBucket[ts]; ok {
+			runDown += pt.InetDownBytes
+			runUp += pt.InetUpBytes
+			runLan += pt.LanBytes
+			pt.CumDownBytes = runDown
+			pt.CumUpBytes = runUp
+			pt.CumTotalBytes = runDown + runUp
+			pt.CumLanBytes = runLan
 			points = append(points, pt)
 			resp.TotalDownBytes += pt.InetDownBytes
 			resp.TotalUpBytes += pt.InetUpBytes
@@ -752,8 +764,12 @@ func (s *Store) QueryTrace(rangeName string, fromTS, toTS, bucketSec int64, useR
 			}
 		} else {
 			points = append(points, TracePoint{
-				Timestamp: ts,
-				BucketSec: bucketSec,
+				Timestamp:     ts,
+				BucketSec:     bucketSec,
+				CumDownBytes:  runDown,
+				CumUpBytes:    runUp,
+				CumTotalBytes: runDown + runUp,
+				CumLanBytes:   runLan,
 			})
 		}
 	}
