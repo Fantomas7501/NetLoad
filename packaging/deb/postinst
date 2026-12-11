@@ -1,0 +1,24 @@
+#!/bin/sh
+set -e
+
+case "$1" in
+    configure)
+        if command -v setcap >/dev/null 2>&1; then
+            setcap cap_net_raw,cap_net_admin=eip /usr/bin/netload || true
+        fi
+
+        if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+            systemctl daemon-reload >/dev/null 2>&1 || true
+            if systemctl is-active --quiet netload.service; then
+                systemctl try-restart netload.service >/dev/null 2>&1 || true
+            fi
+        fi
+
+        echo "NetLoad installed."
+        echo "  Config : /etc/netload/netload.json"
+        echo "  Enable : sudo systemctl enable --now netload"
+        echo "  Web GUI: http://<host>:8080"
+        ;;
+esac
+
+exit 0

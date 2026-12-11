@@ -1,0 +1,30 @@
+[Unit]
+Description=NetLoad — Linux VLAN & Internet Activity Monitor
+Documentation=https://github.com/Fantomas7501/NetLoad
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=netload
+ConfigurationDirectory=netload
+ExecStart=/usr/bin/netload --config /etc/netload/netload.json --db /var/lib/netload/netload.db
+Restart=on-failure
+RestartSec=3
+
+# Grant only raw packet capture & promiscuous mode — no full root required
+AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN
+
+# Hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+
+[Install]
+WantedBy=multi-user.target

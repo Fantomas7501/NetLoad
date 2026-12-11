@@ -34,6 +34,31 @@ sudo apt-get install -y gcc libsqlite3-dev
 make build
 ```
 
+## Install Packages
+
+### Build Packages Locally
+```bash
+# Builds dist/netload_<version>_<arch>.deb, dist/netload-<version>-linux-<arch>.tar.gz, and SHA256SUMS
+make package
+# Or specify a custom version:
+VERSION=1.0.0 make package
+```
+
+### Option A: Debian / Ubuntu (`.deb`)
+```bash
+sudo apt install ./dist/netload_1.0.0_amd64.deb
+sudo systemctl enable --now netload
+```
+The `.deb` package installs `/usr/bin/netload` (with `CAP_NET_RAW` + `CAP_NET_ADMIN` capabilities), `/etc/netload/netload.json` (preserved across upgrades), and `/lib/systemd/system/netload.service`.
+
+### Option B: Any Linux Distro (`.tar.gz` Installer)
+```bash
+tar xzf dist/netload-1.0.0-linux-amd64.tar.gz
+cd netload-1.0.0-linux-amd64
+sudo ./install.sh --enable
+```
+Use `sudo ./uninstall.sh` (or `--purge` to also remove `/etc/netload` and `/var/lib/netload`) to uninstall cleanly.
+
 ## Quick Start
 
 ### 1. Demo Mode (no root required)

@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime"
 	"syscall"
 	"time"
 
@@ -17,6 +19,12 @@ import (
 	"github.com/Fantomas7501/NetLoad/internal/web"
 )
 
+var (
+	version   = "1.0.0"
+	commit    = "dev"
+	buildDate = "unknown"
+)
+
 func main() {
 	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
 	log.SetPrefix("[netload] ")
@@ -24,6 +32,10 @@ func main() {
 	cfg, err := config.ParseFlags(os.Args[1:])
 	if err != nil {
 		log.Fatalf("configuration error: %v", err)
+	}
+	if cfg.ShowVersion {
+		fmt.Printf("netload %s (commit=%s, built=%s, %s/%s)\n", version, commit, buildDate, runtime.GOOS, runtime.GOARCH)
+		return
 	}
 
 	st, err := store.Open(cfg.DBPath)

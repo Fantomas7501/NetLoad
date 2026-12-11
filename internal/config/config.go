@@ -34,9 +34,10 @@ type Config struct {
 	VLANs            []VLANLabel `json:"vlans"`
 
 	// Offline/test sources
-	PcapFile   string `json:"pcap_file,omitempty"`
-	DemoMode   bool   `json:"demo_mode,omitempty"`
-	ConfigFile string `json:"-"`
+	PcapFile    string `json:"pcap_file,omitempty"`
+	DemoMode    bool   `json:"demo_mode,omitempty"`
+	ConfigFile  string `json:"-"`
+	ShowVersion bool   `json:"-"`
 }
 
 // DefaultConfig returns sensible defaults for a Linux host or gateway.
@@ -97,9 +98,13 @@ func ParseFlags(args []string) (*Config, error) {
 	fs.BoolVar(&cfg.EnableDNS, "dns", cfg.EnableDNS, "Enable async reverse DNS lookups for local devices and remote endpoints")
 	fs.StringVar(&cfg.PcapFile, "pcap", "", "Replay a .pcap file instead of live interface capture")
 	fs.BoolVar(&cfg.DemoMode, "demo", false, "Run with realistic multi-VLAN simulated traffic for testing/demo")
+	fs.BoolVar(&cfg.ShowVersion, "version", false, "Print version information and exit")
 
 	if err := fs.Parse(args); err != nil {
 		return nil, err
+	}
+	if cfg.ShowVersion {
+		return cfg, nil
 	}
 
 	// Track which flags were explicitly set on the CLI so they override config file values.
