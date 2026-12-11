@@ -89,4 +89,24 @@ func TestStoreFlushQueryTracesAndVLANs(t *testing.T) {
 	if err != nil || len(eps) != 1 || eps[0].Service != "HTTPS" {
 		t.Fatalf("unexpected endpoints: %+v err=%v", eps, err)
 	}
+
+	// Cumulative view query across all VLANs
+	cum, err := st.QueryCumulative("15m", baseTS-60, baseTS, 10, false, nil, "", 6, "total")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cum.TotalDownBytes != 55000 || cum.TotalUpBytes != 130000 || cum.TotalInetBytes != 185000 {
+		t.Fatalf("unexpected cumulative totals: %+v", cum)
+	}
+	if len(cum.Points) == 0 || cum.Points[len(cum.Points)-1].CumTotalBytes != 185000 {
+		t.Fatalf("expected final cumulative point to equal 185000, got %+v", cum.Points)
+	}
+	for i := 1; i < len(cum.Points); i++ {
+		if cum.Points[i].CumTotalBytes < cum.Points[i-1].CumTotalBytes {
+			t.Fatalf("cumulative curve must be monotonically non-decreasing")
+		}
+	}
+	if len(cum.TopAssets) != 2 || len(cum.VLANs) != 2 {
+		t.Fatalf("expected 2 top assets and 2 VLANs, got assets=%d vlans=%d", len(cum.TopAssets), len(cum.VLANs))
+	}
 }

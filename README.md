@@ -16,9 +16,10 @@
 - **Persistent Historical Activity Traces (SQLite WAL)**
   - Stores 10-second raw samples (default 48h retention) + automatic 5-minute rollups (default 30d retention) + top remote Internet destinations per device.
   - Export any asset's historical trace to **CSV** or **JSON**.
-- **Graphical Web GUI**
+- **Graphical Web GUI (Realtime & Cumulative Views)**
   - Embedded directly into the single Linux binary (`//go:embed`) — works completely offline with zero CDN dependencies.
-  - Live SSE throughput ticker, split/overlay Download vs. Upload timeline, clickable VLAN breakdown, multi-column sortable asset table with inline 30s sparklines, per-asset historical trace drawer, and multi-asset trace comparison overlay.
+  - **Realtime View (`#/realtime`)**: Live SSE throughput ticker, split/overlay Download vs. Upload timeline, clickable VLAN breakdown, multi-column sortable asset table with inline 30s sparklines, per-asset historical trace drawer (`Rate` & `Cumulative` modes), and multi-asset trace comparison overlay.
+  - **Cumulative View (`#/cumulative`)**: Monotonic cumulative Internet volume over time (`Curves`, `Stacked`, and `Top Assets` growth trajectories), projected daily burn rate, per-interval volume histogram, VLAN cumulative share breakdown, sortable device contribution leaderboard with `% Network Share` and growth curves, and CSV/JSON export (`15m` to `30d` and `All Time`).
 
 ---
 
@@ -127,7 +128,9 @@ sudo systemctl enable --now netload
 - `GET /api/assets/{id}?range=24h` — Single asset metadata, historical trace, and top Internet destinations.
 - `PATCH /api/assets/{id}` — Update `custom_name` and `notes`.
 - `GET /api/assets/{id}/export?range=24h&format=csv|json` — Export asset historical trace.
-- `GET /api/trace?range=1h&vlan=` — Aggregate or VLAN-scoped historical time series.
+- `GET /api/trace?range=1h&vlan=` — Aggregate or VLAN-scoped historical time series (includes running cumulative byte sums).
+- `GET /api/cumulative?range=24h&vlan=&sort=cum_total&dir=desc&metric=total` — Cumulative volume timeline, top-asset cumulative curves, per-VLAN shares, and device contribution leaderboard (`range=all` supported).
+- `GET /api/cumulative/export?range=24h&vlan=&format=csv|json` — Export cumulative timeline.
 - `GET /api/compare?ids=id1,id2&range=6h` — Multi-asset comparative traces.
 - `GET /api/vlans?range=1h` & `PUT /api/vlans/{id}` — View and label VLANs.
 - `GET /api/stream` — Server-Sent Events (SSE) 1-second live telemetry ticks.

@@ -93,7 +93,32 @@ func TestWebAPIEndToEnd(t *testing.T) {
 
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/assets/"+encID+"/export?range=24h&format=csv", nil))
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "inet_download_bytes,inet_upload_bytes") {
-		t.Fatalf("expected CSV trace export, got status=%d", rec.Code)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "cum_download_bytes,cum_upload_bytes") {
+		t.Fatalf("expected CSV trace export with cumulative columns, got status=%d", rec.Code)
+	}
+
+	// 5. Cumulative view endpoint (24h and All Time)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/cumulative?range=24h&sort=cum_up&dir=desc&metric=up", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("cumulative status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var cumResp store.CumulativeResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &cumResp); err != nil {
+		t.Fatal(err)
+	}
+	if cumResp.TotalInetBytes == 0 || len(cumResp.Points) == 0 || len(cumResp.TopAssets) == 0 {
+		t.Fatalf("expected populated cumulative response, got total=%d pts=%d top=%d",
+			cumResp.TotalInetBytes, len(cumResp.Points), len(cumResp.TopAssets))
+	}
+	if len(cumResp.Assets) >= 2 && cumResp.Assets[0].CumUpBytes < cumResp.Assets[1].CumUpBytes {
+		t.Fatalf("cumulative assets not sorted descending by cum_up")
+	}
+
+	// 6. Cumulative CSV export
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/cumulative/export?range=all&format=csv", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "cumulative_total_bytes") {
+		t.Fatalf("expected cumulative CSV export, got status=%d", rec.Code)
 	}
 }
